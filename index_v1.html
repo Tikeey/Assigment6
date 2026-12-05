@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- No external resources are allowed: the page can only run its own inline code. -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Task Tracker: Add Task</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --text: #1d2330;
+    --muted: #5b6475;
+    --line: #cfd5df;
+    --accent: #1f5fbf;
+    --ok: #17663a;
+    --ok-bg: #e6f4ec;
+    --err: #a3231b;
+    --err-bg: #fbeae8;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 24px 16px 48px;
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.5 "Segoe UI", system-ui, sans-serif;
+  }
+  main { max-width: 640px; margin: 0 auto; }
+  h1 { font-size: 1.5rem; margin: 0 0 20px; }
+  h2 { font-size: 1.1rem; margin: 28px 0 10px; }
+  form {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 20px;
+    display: grid;
+    gap: 16px;
+  }
+  label { display: block; font-weight: 600; margin-bottom: 4px; }
+  input, select, button { font: inherit; }
+  input, select {
+    width: 100%;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: #fff;
+    color: var(--text);
+  }
+  button {
+    justify-self: start;
+    padding: 9px 20px;
+    border: 0;
+    border-radius: 6px;
+    background: var(--accent);
+    color: #fff;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  :focus-visible { outline: 3px solid #f2b705; outline-offset: 2px; }
+  #message { margin-top: 14px; border-radius: 6px; }
+  #message.ok { padding: 10px 14px; background: var(--ok-bg); color: var(--ok); }
+  #message.error { padding: 10px 14px; background: var(--err-bg); color: var(--err); }
+  #message ul { margin: 0; padding-left: 20px; }
+  ul#tasks { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+  ul#tasks li {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 10px 14px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    justify-content: space-between;
+  }
+  .meta { color: var(--muted); }
+  #empty { color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Task Tracker</h1>
+
+  <form id="task-form" novalidate>
+    <div>
+      <label for="title">Task title</label>
+      <input id="title" name="title" type="text" autocomplete="off" aria-describedby="title-hint">
+      <div id="title-hint" class="meta">3 to 60 characters</div>
+    </div>
+    <div>
+      <label for="priority">Priority</label>
+      <select id="priority" name="priority">
+        <option value="">Choose priority</option>
+        <option value="Low">Low</option>
+        <option value="Medium">Medium</option>
+        <option value="High">High</option>
+      </select>
+    </div>
+    <div>
+      <label for="deadline">Deadline</label>
+      <input id="deadline" name="deadline" type="date">
+    </div>
+    <button type="submit">Add task</button>
+  </form>
+
+  <div id="message" role="status" aria-live="polite"></div>
+
+  <h2>Your tasks</h2>
+  <p id="empty">No tasks yet. Add your first task above.</p>
+  <ul id="tasks"></ul>
+</main>
+
+<script>
+"use strict";
+
+/* ------------------------------------------------------------------
+   Feature contract (same rules as the low-code version)
+   title    : required, 3-60 characters after trimming
+   priority : Low | Medium | High
+   deadline : required, YYYY-MM-DD, real date, not earlier than today
+   duplicate: same title (case-insensitive, trimmed) + same deadline
+------------------------------------------------------------------- */
+
+var TITLE_MIN = 3;
+var TITLE_MAX = 60;
+var PRIORITIES = ["Low", "Medium", "High"];
+
+/* ---------- 1. Input validation (pure, no DOM) ---------- */
+
+function pad2(n) { return n < 10 ? "0" + n : String(n); }
+
+function todayString(now) {
+  var d = now || new Date();
+  return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
+}
+
+function isRealDate(value) {
+  var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!m) { return false; }
+  var y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+  var dt = new Date(y, mo - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === mo - 1 && dt.getDate() === d;
+}
+
+function normalizeTitle(title) {
+  return String(title).trim();
+}
+
+function duplicateKey(title, deadline) {
+  return normalizeTitle(title).toLowerCase() + "|" + deadline;
+}
+
+/* Returns an array of error strings. Empty array means valid. */
+function validateTask(input, existingTasks, today) {
+  var errors = [];
+  var title = normalizeTitle(input.title);
+
+  if (title.length === 0) {
+    errors.push("Title is required.");
+  } else if (title.length < TITLE_MIN) {
+    errors.push("Title must be at least " + TITLE_MIN + " characters.");
+  } else if (title.length > TITLE_MAX) {
+    errors.push("Title must be at most " + TITLE_MAX + " characters.");
+  }
+
+  if (PRIORITIES.indexOf(input.priority) === -1) {
+    errors.push("Choose a priority: Low, Medium or High.");
+  }
+
+  if (!input.deadline) {
+    errors.push("Deadline is required.");
+  } else if (!isRealDate(input.deadline)) {
+    errors.push("Deadline must be a real date in the format YYYY-MM-DD.");
+  } else if (input.deadline < today) {
+    errors.push("Deadline cannot be in the past.");
+  }
+
+  if (errors.length === 0) {
+    var key = duplicateKey(title, input.deadline);
+    for (var i = 0; i < existingTasks.length; i++) {
+      if (duplicateKey(existingTasks[i].title, existingTasks[i].deadline) === key) {
+        errors.push("This task already exists with the same deadline.");
+        break;
+      }
+    }
+  }
+  return errors;
+}
+
+/* ---------- 2. Core logic (pure, no DOM) ---------- */
+
+/* Returns { ok: true, tasks: newList } or { ok: false, errors: [...] }.
+   The existing list is never modified when validation fails. */
+function addTask(tasks, input, today) {
+  var errors = validateTask(input, tasks, today);
+  if (errors.length > 0) {
+    return { ok: false, errors: errors };
+  }
+  var task = {
+    title: normalizeTitle(input.title),
+    priority: input.priority,
+    deadline: input.deadline
+  };
+  return { ok: true, tasks: tasks.concat([task]) };
+}
+
+/* ---------- 3. User-facing output (DOM, text only) ---------- */
+
+var tasks = [];
+
+function showMessage(kind, lines) {
+  var box = document.getElementById("message");
+  box.textContent = "";
+  box.className = kind;
+  if (lines.length === 1) {
+    box.textContent = lines[0];
+    return;
+  }
+  var ul = document.createElement("ul");
+  lines.forEach(function (line) {
+    var li = document.createElement("li");
+    li.textContent = line;
+    ul.appendChild(li);
+  });
+  box.appendChild(ul);
+}
+
+function renderTasks() {
+  var list = document.getElementById("tasks");
+  var empty = document.getElementById("empty");
+  list.textContent = "";
+  empty.hidden = tasks.length > 0;
+  tasks.forEach(function (t) {
+    var li = document.createElement("li");
+    var title = document.createElement("strong");
+    title.textContent = t.title;           // textContent: HTML is never interpreted
+    var meta = document.createElement("span");
+    meta.className = "meta";
+    meta.textContent = t.priority + " priority, due " + t.deadline;
+    li.appendChild(title);
+    li.appendChild(meta);
+    list.appendChild(li);
+  });
+}
+
+function onSubmit(event) {
+  event.preventDefault();
+  var form = event.target;
+  var input = {
+    title: form.elements.title.value,
+    priority: form.elements.priority.value,
+    deadline: form.elements.deadline.value
+  };
+  var result = addTask(tasks, input, todayString());
+  if (!result.ok) {
+    showMessage("error", result.errors);
+    return;
+  }
+  tasks = result.tasks;
+  renderTasks();
+  showMessage("ok", ["Task added."]);
+  form.reset();
+  form.elements.title.focus();
+}
+
+document.getElementById("task-form").addEventListener("submit", onSubmit);
+renderTasks();
+</script>
+</body>
+</html>
